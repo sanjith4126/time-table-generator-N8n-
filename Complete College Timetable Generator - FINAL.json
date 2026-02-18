@@ -1,0 +1,188 @@
+{
+  "name": "Complete College Timetable Generator - FINAL",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "timetable",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "3d97b1c5-eb03-4f5f-ab34-af14a9cf8926",
+      "name": "Webhook - Web Interface",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        -96,
+        128
+      ],
+      "webhookId": "timetable-interface"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "timetable-generate",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "5d64ae10-04c7-46a1-a903-4fdecb2a46ae",
+      "name": "Webhook - Process Upload",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        -96,
+        368
+      ],
+      "webhookId": "timetable-upload"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract form data and ensure binary data is properly formatted\nconst item = $input.all()[0];\n\n// Get the uploaded file from body data\nconst bodyData = item.json.body || {};\nconst files = item.binary || {};\n\n// The file should be in binary under 'data' or with the field name\nlet binaryData = files.excelFile || files.data || files.file;\n\n// If binary data exists in a different location, find it\nif (!binaryData && Object.keys(files).length > 0) {\n  binaryData = files[Object.keys(files)[0]];\n}\n\nif (!binaryData) {\n  throw new Error('No file uploaded. Please select an Excel file.');\n}\n\nreturn [{\n  json: {\n    timetableType: bodyData.timetableType,\n    teacherName: bodyData.teacherName,\n    yearSelect: bodyData.yearSelect\n  },\n  binary: {\n    excelFile: binaryData\n  }\n}];"
+      },
+      "id": "ad674851-6b08-4ea7-a2fd-05743b1eb954",
+      "name": "Prepare Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xlsx",
+        "binaryPropertyName": "excelFile",
+        "options": {}
+      },
+      "id": "44959f6a-eaf6-43ba-b1c5-1b4650975afb",
+      "name": "Extract from File",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        352,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// TIMETABLE GENERATOR FOR CIRCULAR_TT.xlsx FORMAT\n// Handles multiple sheets (II YR, III YR, IV YR) with specific column names\n\nconst DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];\nconst PERIODS = ['1', '2', '3', '4', '5', '6', '7'];\nconst PERIOD_TIMINGS = {\n  '1': '9:00-9:50',\n  '2': '9:50-10:40',\n  '3': '11:00-11:50',\n  '4': '11:50-12:40',\n  '5': '1:30-2:20',\n  '6': '2:20-3:10',\n  '7': '3:30-4:15'\n};\nconst TECHNICAL_PERIODS = ['5', '6', '7'];\n\n// Default hours for subjects based on keywords\nfunction getDefaultHours(code, title) {\n  const combined = (code + ' ' + title).toUpperCase();\n  \n  // Labs get more hours\n  if (combined.includes('LAB') || combined.includes('PRACTICAL')) return 4;\n  if (combined.includes('PROJECT')) return 6;\n  if (combined.includes('SEMINAR')) return 2;\n  \n  // Regular subjects\n  return 3;\n}\n\n// Determine if subject is a lab\nfunction isLabSubject(code, title) {\n  const combined = (code + ' ' + title).toUpperCase();\n  return combined.includes('LAB') || \n         combined.includes('PRACTICAL') || \n         code.toUpperCase().includes('LAB');\n}\n\n// Get data from Extract from File node\nconst items = $input.all();\n\nconsole.log('========== PROCESSING CIRCULAR_TT.xlsx ==========');\nconsole.log('Total items received:', items.length);\n\n// Get form parameters\nconst params = items[0].json;\nconst timetableType = params.timetableType || params.body?.timetableType || 'class';\nconst teacherName = params.teacherName || params.body?.teacherName || '';\nconst yearSelect = params.yearSelect || params.body?.yearSelect || 'II';\n\nconsole.log('Parameters:', { timetableType, teacherName, yearSelect });\n\n// Group items by sheet/year\nconst subjectsBySheet = {};\nconst allSubjects = [];\nconst teachers = new Set();\n\nitems.forEach(item => {\n  const row = item.json;\n  \n  // Extract year from original sheet name if available\n  let year = 'II'; // default\n  \n  // Try to get year from various fields\n  if (row.sheetName) {\n    const sheetName = row.sheetName.toUpperCase();\n    if (sheetName.includes('IV') || sheetName.includes('4')) year = 'IV';\n    else if (sheetName.includes('III') || sheetName.includes('3')) year = 'III';\n    else if (sheetName.includes('II') || sheetName.includes('2')) year = 'II';\n  } else if (row.YEAR) {\n    year = row.YEAR;\n  } else if (row.Year) {\n    year = row.Year;\n  }\n  \n  // Parse the row - handle the exact column names from CIRCULAR_TT.xlsx\n  const code = row['COURSE CODE'] || row.COURSE_CODE || row['Course Code'] || '';\n  const title = row['COURSE TITLE'] || row.COURSE_TITLE || \n                row.Subject || row['Subject'] || \n                row['Course Title'] || '';\n  const faculty = row['NAME OF THE FACULTY '] || row['NAME OF THE FACULTY'] || \n                  row.STAFF_NAME || row['Staff Name'] || row.Faculty || '';\n  const dept = row.DEPARTMENT || row.Department || 'CSE';\n  \n  if (code && code !== 'None' && code !== 'null') {\n    const hours = getDefaultHours(code, title);\n    const isLab = isLabSubject(code, title);\n    \n    const subject = {\n      code: code.trim(),\n      name: title.trim() || code.trim(),\n      staff: faculty.trim() || 'TBA',\n      hours: hours,\n      year: year,\n      isLab: isLab,\n      department: dept\n    };\n    \n    allSubjects.push(subject);\n    \n    if (!subjectsBySheet[year]) {\n      subjectsBySheet[year] = [];\n    }\n    subjectsBySheet[year].push(subject);\n    \n    if (faculty && faculty.trim()) {\n      // Handle multiple faculty (separated by / or &)\n      faculty.split(/[\\/&]/).forEach(f => {\n        const cleanFaculty = f.trim();\n        if (cleanFaculty) teachers.add(cleanFaculty);\n      });\n    }\n  }\n});\n\nconsole.log('Subjects by year:');\nObject.keys(subjectsBySheet).forEach(year => {\n  console.log(`  ${year}: ${subjectsBySheet[year].length} subjects`);\n});\nconsole.log('Total unique faculty:', teachers.size);\n\n// If no subjects found, show error\nif (allSubjects.length === 0) {\n  return [{\n    json: {\n      success: false,\n      error: 'NO_SUBJECTS_FOUND',\n      message: 'No subjects found in Excel file',\n      timetable: `<div style=\"padding: 20px; background: #f8d7da; border: 2px solid #dc3545; border-radius: 10px;\">\n        <h3 style=\"color: #721c24;\">❌ No Subjects Found</h3>\n        <p>The Excel file appears to be empty or in an unexpected format.</p>\n        <p><strong>Items received:</strong> ${items.length}</p>\n        <p><strong>Expected columns:</strong> COURSE CODE, COURSE TITLE, NAME OF THE FACULTY, DEPARTMENT</p>\n      </div>`,\n      title: '❌ Error - No Subjects Found'\n    }\n  }];\n}\n\n// Shuffle function\nfunction shuffleArray(array) {\n  const arr = [...array];\n  for (let i = arr.length - 1; i > 0; i--) {\n    const j = Math.floor(Math.random() * (i + 1));\n    [arr[i], arr[j]] = [arr[j], arr[i]];\n  }\n  return arr;\n}\n\n// Initialize timetables\nfunction createEmptyTimetable() {\n  const tt = {};\n  DAYS.forEach(day => {\n    tt[day] = {};\n    PERIODS.forEach(period => {\n      tt[day][period] = [];\n    });\n  });\n  return tt;\n}\n\nconst timetables = {\n  'I': createEmptyTimetable(),\n  'II': createEmptyTimetable(),\n  'III': createEmptyTimetable(),\n  'IV': createEmptyTimetable()\n};\n\n// Check for staff clash (handle multiple faculty)\nfunction hasStaffClash(day, period, staffList) {\n  // Split staff by / or &\n  const staffNames = staffList.split(/[\\/&]/).map(s => s.trim());\n  \n  for (let year in timetables) {\n    const slots = timetables[year][day][period];\n    for (let slot of slots) {\n      const slotStaffNames = slot.staff.split(/[\\/&]/).map(s => s.trim());\n      // Check if any staff member overlaps\n      for (let staff of staffNames) {\n        if (slotStaffNames.includes(staff)) {\n          return true;\n        }\n      }\n    }\n  }\n  return false;\n}\n\n// Get teacher day load\nfunction getTeacherDayLoad(day, staff, year) {\n  let count = 0;\n  const staffNames = staff.split(/[\\/&]/).map(s => s.trim());\n  \n  PERIODS.forEach(period => {\n    const slots = timetables[year][day][period];\n    for (let slot of slots) {\n      const slotStaffNames = slot.staff.split(/[\\/&]/).map(s => s.trim());\n      for (let staffName of staffNames) {\n        if (slotStaffNames.includes(staffName)) {\n          count++;\n          break;\n        }\n      }\n    }\n  });\n  return count;\n}\n\n// Get possible slots\nfunction getPossibleSlots(subject, isPair = false) {\n  const slots = [];\n  const shuffledDays = shuffleArray(DAYS);\n  \n  for (let day of shuffledDays) {\n    const periods = isPair ? TECHNICAL_PERIODS : PERIODS;\n    const shuffledPeriods = shuffleArray(periods);\n    \n    for (let i = 0; i < shuffledPeriods.length; i++) {\n      const period = shuffledPeriods[i];\n      \n      if (isPair && i < shuffledPeriods.length - 1) {\n        const nextPeriod = shuffledPeriods[i + 1];\n        const p1Idx = TECHNICAL_PERIODS.indexOf(period);\n        const p2Idx = TECHNICAL_PERIODS.indexOf(nextPeriod);\n        \n        if (p2Idx === p1Idx + 1) {\n          const slot1 = timetables[subject.year][day][period];\n          const slot2 = timetables[subject.year][day][nextPeriod];\n          \n          if (slot1.length === 0 && slot2.length === 0 && \n              !hasStaffClash(day, period, subject.staff) && \n              !hasStaffClash(day, nextPeriod, subject.staff)) {\n            \n            const teacherLoad = getTeacherDayLoad(day, subject.staff, subject.year);\n            slots.push({ day, periods: [period, nextPeriod], teacherLoad });\n          }\n        }\n      } else if (!isPair) {\n        const slot = timetables[subject.year][day][period];\n        \n        if (slot.length === 0 && !hasStaffClash(day, period, subject.staff)) {\n          const teacherLoad = getTeacherDayLoad(day, subject.staff, subject.year);\n          slots.push({ day, periods: [period], teacherLoad });\n        }\n      }\n    }\n  }\n  \n  return slots.sort((a, b) => a.teacherLoad - b.teacherLoad);\n}\n\n// Allocate labs\nfunction allocateLabs() {\n  const labSubjects = shuffleArray(allSubjects.filter(s => s.isLab));\n  console.log(`Allocating ${labSubjects.length} lab subjects`);\n  \n  labSubjects.forEach(subject => {\n    let allocated = 0;\n    const sessionsNeeded = Math.ceil(subject.hours / 2);\n    \n    while (allocated < sessionsNeeded) {\n      const possibleSlots = getPossibleSlots(subject, true);\n      if (possibleSlots.length === 0) break;\n      \n      const topSlots = possibleSlots.slice(0, Math.min(3, possibleSlots.length));\n      const selectedSlot = topSlots[Math.floor(Math.random() * topSlots.length)];\n      \n      const [p1, p2] = selectedSlot.periods;\n      const labEntry = {\n        code: subject.code,\n        name: subject.name,\n        staff: subject.staff,\n        type: 'LAB'\n      };\n      \n      timetables[subject.year][selectedSlot.day][p1].push(labEntry);\n      timetables[subject.year][selectedSlot.day][p2].push(labEntry);\n      allocated++;\n    }\n  });\n}\n\n// Allocate theory\nfunction allocateTheory() {\n  const theorySubjects = shuffleArray(allSubjects.filter(s => !s.isLab));\n  console.log(`Allocating ${theorySubjects.length} theory subjects`);\n  \n  theorySubjects.forEach(subject => {\n    let allocated = 0;\n    \n    while (allocated < subject.hours) {\n      const possibleSlots = getPossibleSlots(subject, false);\n      if (possibleSlots.length === 0) break;\n      \n      const topSlots = possibleSlots.slice(0, Math.min(5, possibleSlots.length));\n      const selectedSlot = topSlots[Math.floor(Math.random() * topSlots.length)];\n      \n      const period = selectedSlot.periods[0];\n      timetables[subject.year][selectedSlot.day][period].push({\n        code: subject.code,\n        name: subject.name,\n        staff: subject.staff,\n        type: 'THEORY'\n      });\n      allocated++;\n    }\n  });\n}\n\n// Generate timetable\nallocateLabs();\nallocateTheory();\n\n// HTML generation functions\nfunction generateClassTimetable(year) {\n  let html = '<table><thead><tr><th>Day</th>';\n  PERIODS.forEach(p => {\n    html += `<th>Period ${p}<br><small>${PERIOD_TIMINGS[p]}</small></th>`;\n  });\n  html += '</tr></thead><tbody>';\n  \n  DAYS.forEach(day => {\n    html += `<tr><td><strong>${day}</strong></td>`;\n    PERIODS.forEach(period => {\n      const slots = timetables[year][day][period];\n      if (slots.length > 0) {\n        const slot = slots[0];\n        const cellClass = slot.type === 'LAB' ? 'lab-cell' : \n                         TECHNICAL_PERIODS.includes(period) ? 'technical-cell' : '';\n        html += `<td class=\"${cellClass}\"><strong>${slot.code}</strong><br><small>${slot.staff}</small></td>`;\n      } else {\n        html += '<td>-</td>';\n      }\n    });\n    html += '</tr>';\n  });\n  \n  html += '</tbody></table>';\n  return html;\n}\n\nfunction generateTeacherTimetable(teacher) {\n  let html = '<table><thead><tr><th>Day / Year</th>';\n  PERIODS.forEach(p => {\n    html += `<th>Period ${p}<br><small>${PERIOD_TIMINGS[p]}</small></th>`;\n  });\n  html += '</tr></thead><tbody>';\n  \n  DAYS.forEach(day => {\n    ['II', 'III', 'IV'].forEach((year, idx) => {\n      html += `<tr>`;\n      if (idx === 0) {\n        html += `<td rowspan=\"3\"><strong>${day}</strong></td>`;\n      }\n      html += `<td><small>${year} Year</small></td>`;\n      \n      PERIODS.forEach(period => {\n        const slots = timetables[year][day][period];\n        const teacherSlot = slots.find(s => {\n          const staffNames = s.staff.split(/[\\/&]/).map(n => n.trim());\n          return staffNames.some(name => name.includes(teacher) || teacher.includes(name));\n        });\n        \n        if (teacherSlot) {\n          const cellClass = teacherSlot.type === 'LAB' ? 'lab-cell' : \n                           TECHNICAL_PERIODS.includes(period) ? 'technical-cell' : '';\n          html += `<td class=\"${cellClass}\"><strong>${teacherSlot.code}</strong><br><small>${year} Yr</small></td>`;\n        } else {\n          html += '<td>-</td>';\n        }\n      });\n      html += '</tr>';\n    });\n  });\n  \n  html += '</tbody></table>';\n  return html;\n}\n\nfunction generateDepartmentTimetable() {\n  let html = '';\n  ['II', 'III', 'IV'].forEach(year => {\n    const yearSubjects = allSubjects.filter(s => s.year === year);\n    if (yearSubjects.length > 0) {\n      html += `<div class=\"year-section\"><h2 class=\"year-title\">${year} Year Timetable (${yearSubjects.length} subjects)</h2>`;\n      html += generateClassTimetable(year);\n      html += '</div>';\n    }\n  });\n  return html;\n}\n\n// Normalize year selection\nfunction normalizeYear(yearInput) {\n  const yearStr = yearInput.toString().toUpperCase();\n  if (yearStr.includes('1') || yearStr.includes('FIRST') || yearStr === 'I') return 'I';\n  if (yearStr.includes('2') || yearStr.includes('SECOND') || yearStr === 'II') return 'II';\n  if (yearStr.includes('3') || yearStr.includes('THIRD') || yearStr === 'III') return 'III';\n  if (yearStr.includes('4') || yearStr.includes('FOURTH') || yearStr === 'IV') return 'IV';\n  return yearInput;\n}\n\nconst normalizedYear = normalizeYear(yearSelect);\n\n// Generate based on type\nlet timetableHTML = '';\nlet title = '';\n\nif (timetableType === 'individual' && teacherName) {\n  timetableHTML = generateTeacherTimetable(teacherName);\n  title = `📅 Timetable for ${teacherName}`;\n} else if (timetableType === 'class' && normalizedYear) {\n  timetableHTML = generateClassTimetable(normalizedYear);\n  const yearSubjects = allSubjects.filter(s => s.year === normalizedYear);\n  title = `📅 ${normalizedYear} Year Timetable (${yearSubjects.length} subjects)`;\n} else if (timetableType === 'department') {\n  timetableHTML = generateDepartmentTimetable();\n  title = `📅 Complete Department Timetable`;\n} else {\n  timetableHTML = generateClassTimetable('II');\n  title = `📅 Timetable`;\n}\n\nreturn [{\n  json: {\n    success: true,\n    timetable: timetableHTML,\n    title: title,\n    totalSubjects: allSubjects.length,\n    totalTeachers: teachers.size,\n    generatedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "0e978732-061e-4cc8-8cab-6f1ce2aea703",
+      "name": "Generate Timetable",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "a088653b-0d4f-4a2d-96a5-fb18c82f8aac",
+      "name": "Respond With Timetable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        784,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <title>College Timetable Generator</title>\n    <style>\n        * { margin: 0; padding: 0; box-sizing: border-box; }\n        body {\n            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;\n            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);\n            min-height: 100vh;\n            padding: 20px;\n        }\n        .container {\n            max-width: 1400px;\n            margin: 0 auto;\n            background: white;\n            border-radius: 20px;\n            box-shadow: 0 20px 60px rgba(0,0,0,0.3);\n            overflow: hidden;\n        }\n        .header {\n            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);\n            color: white;\n            padding: 30px;\n            text-align: center;\n        }\n        .header h1 { font-size: 2.5em; margin-bottom: 10px; }\n        .header p { font-size: 1.1em; opacity: 0.9; }\n        .content { padding: 40px; }\n        .upload-section {\n            background: #f8f9fa;\n            border-radius: 15px;\n            padding: 30px;\n            margin-bottom: 30px;\n        }\n        .form-group { margin-bottom: 25px; }\n        .form-group label {\n            display: block;\n            font-weight: 600;\n            color: #333;\n            margin-bottom: 10px;\n            font-size: 1.1em;\n        }\n        input[type=\"file\"] {\n            width: 100%;\n            padding: 15px;\n            border: 2px dashed #667eea;\n            border-radius: 10px;\n            background: white;\n            cursor: pointer;\n            transition: all 0.3s;\n        }\n        input[type=\"file\"]:hover {\n            border-color: #764ba2;\n            background: #f8f9fa;\n        }\n        select {\n            width: 100%;\n            padding: 15px;\n            border: 2px solid #e0e0e0;\n            border-radius: 10px;\n            font-size: 1em;\n            background: white;\n            cursor: pointer;\n            transition: all 0.3s;\n        }\n        select:focus {\n            outline: none;\n            border-color: #667eea;\n        }\n        .teacher-select, .year-select { display: none; }\n        .btn {\n            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);\n            color: white;\n            padding: 18px 40px;\n            border: none;\n            border-radius: 10px;\n            font-size: 1.2em;\n            font-weight: 600;\n            cursor: pointer;\n            width: 100%;\n            transition: all 0.3s;\n            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);\n        }\n        .btn:hover {\n            transform: translateY(-2px);\n            box-shadow: 0 8px 25px rgba(102, 126, 234, 0.6);\n        }\n        .btn:disabled {\n            background: #ccc;\n            cursor: not-allowed;\n            transform: none;\n        }\n        .loading {\n            display: none;\n            text-align: center;\n            padding: 20px;\n        }\n        .spinner {\n            border: 4px solid #f3f3f3;\n            border-top: 4px solid #667eea;\n            border-radius: 50%;\n            width: 50px;\n            height: 50px;\n            animation: spin 1s linear infinite;\n            margin: 0 auto;\n        }\n        @keyframes spin {\n            0% { transform: rotate(0deg); }\n            100% { transform: rotate(360deg); }\n        }\n        .result {\n            display: none;\n            margin-top: 30px;\n        }\n        .result-header {\n            background: #f8f9fa;\n            padding: 20px;\n            border-radius: 10px;\n            margin-bottom: 20px;\n            display: flex;\n            justify-content: space-between;\n            align-items: center;\n            flex-wrap: wrap;\n            gap: 15px;\n        }\n        .download-buttons {\n            display: flex;\n            gap: 10px;\n            flex-wrap: wrap;\n        }\n        .download-btn {\n            padding: 10px 20px;\n            border-radius: 8px;\n            border: none;\n            cursor: pointer;\n            font-weight: 600;\n            transition: all 0.3s;\n        }\n        .pdf-btn { background: #dc3545; color: white; }\n        .download-btn:hover {\n            transform: translateY(-2px);\n            box-shadow: 0 5px 15px rgba(0,0,0,0.2);\n        }\n        .timetable-display { overflow-x: auto; margin-top: 20px; }\n        table {\n            width: 100%;\n            border-collapse: collapse;\n            background: white;\n            box-shadow: 0 2px 10px rgba(0,0,0,0.1);\n            font-size: 0.85em;\n        }\n        th, td {\n            padding: 10px 6px;\n            text-align: center;\n            border: 1px solid #e0e0e0;\n        }\n        th {\n            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);\n            color: white;\n            font-weight: 600;\n            position: sticky;\n            top: 0;\n            z-index: 10;\n        }\n        tr:nth-child(even) { background: #f8f9fa; }\n        tr:hover { background: #e3f2fd; }\n        .lab-cell { background: #d4edda !important; font-weight: 600; }\n        .technical-cell { background: #cfe2ff !important; }\n        .info-box {\n            background: #e3f2fd;\n            border-left: 4px solid #667eea;\n            padding: 15px;\n            margin-bottom: 20px;\n            border-radius: 5px;\n        }\n        .timing-info {\n            background: #fff3cd;\n            padding: 15px;\n            border-radius: 10px;\n            margin-bottom: 20px;\n        }\n        .timing-info h3 { margin-bottom: 10px; color: #856404; }\n        .timing-grid {\n            display: grid;\n            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));\n            gap: 10px;\n            font-size: 0.9em;\n        }\n        .timing-item { padding: 5px; }\n        .year-section { margin-bottom: 40px; }\n        .year-title {\n            color: #667eea;\n            font-size: 1.8em;\n            margin: 30px 0 15px 0;\n            padding-bottom: 10px;\n            border-bottom: 3px solid #667eea;\n        }\n    </style>\n</head>\n<body>\n    <div class=\"container\">\n        <div class=\"header\">\n            <h1>🎓 College Timetable Generator</h1>\n            <p>Department of Information Technology & Computer Science</p>\n        </div>\n        \n        <div class=\"content\">\n            <div class=\"info-box\">\n                <strong>📋 Instructions:</strong> Upload the Excel file containing II, III, and IV year course data with columns: SUBJECT_CODE, SUBJECT_NAME, STAFF_NAME, HOURS_WEEK, TYPE, YEAR\n            </div>\n            \n            <div class=\"timing-info\">\n                <h3>⏰ Class Timings</h3>\n                <div class=\"timing-grid\">\n                    <div class=\"timing-item\"><strong>Period 1:</strong> 9:00 AM - 9:50 AM</div>\n                    <div class=\"timing-item\"><strong>Period 2:</strong> 9:50 AM - 10:40 AM</div>\n                    <div class=\"timing-item\"><strong>Break 1:</strong> 10:40 AM - 11:00 AM</div>\n                    <div class=\"timing-item\"><strong>Period 3:</strong> 11:00 AM - 11:50 AM</div>\n                    <div class=\"timing-item\"><strong>Period 4:</strong> 11:50 AM - 12:40 PM</div>\n                    <div class=\"timing-item\"><strong>Lunch:</strong> 12:40 PM - 1:30 PM</div>\n                    <div class=\"timing-item\"><strong>Period 5:</strong> 1:30 PM - 2:20 PM</div>\n                    <div class=\"timing-item\"><strong>Period 6:</strong> 2:20 PM - 3:10 PM</div>\n                    <div class=\"timing-item\"><strong>Break 2:</strong> 3:10 PM - 3:30 PM</div>\n                    <div class=\"timing-item\"><strong>Period 7:</strong> 3:30 PM - 4:15 PM</div>\n                </div>\n            </div>\n            \n            <form id=\"timetableForm\" enctype=\"multipart/form-data\">\n                <div class=\"upload-section\">\n                    <div class=\"form-group\">\n                        <label>📁 Upload Course Data Excel File</label>\n                        <input type=\"file\" id=\"excelFile\" name=\"excelFile\" accept=\".xlsx,.xls\" required>\n                        <small style=\"color: #666; display: block; margin-top: 5px;\">Excel should have all years in one sheet OR separate sheets named II YEAR, III YEAR, IV YEAR</small>\n                    </div>\n                    \n                    <div class=\"form-group\">\n                        <label>📊 Select Timetable Type</label>\n                        <select id=\"timetableType\" name=\"timetableType\" required>\n                            <option value=\"\">-- Select Type --</option>\n                            <option value=\"individual\">👨‍🏫 Individual Teacher Timetable</option>\n                            <option value=\"class\">📚 Class Timetable (Year-wise)</option>\n                            <option value=\"department\">🏢 Full Department Timetable</option>\n                        </select>\n                    </div>\n                    \n                    <div class=\"form-group teacher-select\" id=\"teacherGroup\">\n                        <label>👨‍🏫 Teacher Name</label>\n                        <input type=\"text\" id=\"teacherName\" name=\"teacherName\" placeholder=\"Enter teacher name\">\n                        <small style=\"color: #666;\">Enter exact name as in Excel</small>\n                    </div>\n                    \n                    <div class=\"form-group year-select\" id=\"yearGroup\">\n                        <label>📚 Select Year</label>\n                        <select id=\"yearSelect\" name=\"yearSelect\">\n                            <option value=\"\">-- Select Year --</option>\n                            <option value=\"II\">II Year</option>\n                            <option value=\"III\">III Year</option>\n                            <option value=\"IV\">IV Year</option>\n                        </select>\n                    </div>\n                    \n                    <button type=\"submit\" class=\"btn\" id=\"generateBtn\">\n                        🚀 Generate Timetable\n                    </button>\n                </div>\n            </form>\n            \n            <div class=\"loading\" id=\"loading\">\n                <div class=\"spinner\"></div>\n                <p style=\"margin-top: 15px; color: #667eea; font-weight: 600;\">Generating optimized timetable...</p>\n            </div>\n            \n            <div class=\"result\" id=\"result\">\n                <div class=\"result-header\">\n                    <h2 id=\"resultTitle\">📅 Generated Timetable</h2>\n                    <div class=\"download-buttons\">\n                        <button class=\"download-btn pdf-btn\" onclick=\"window.print()\">📄 Print / Save PDF</button>\n                    </div>\n                </div>\n                <div class=\"timetable-display\" id=\"timetableDisplay\"></div>\n            </div>\n        </div>\n    </div>\n    \n    <script>\n        const form = document.getElementById('timetableForm');\n        const timetableType = document.getElementById('timetableType');\n        const teacherGroup = document.getElementById('teacherGroup');\n        const yearGroup = document.getElementById('yearGroup');\n        const loading = document.getElementById('loading');\n        const result = document.getElementById('result');\n        \n        timetableType.addEventListener('change', function() {\n            teacherGroup.style.display = 'none';\n            yearGroup.style.display = 'none';\n            \n            if (this.value === 'individual') {\n                teacherGroup.style.display = 'block';\n            } else if (this.value === 'class') {\n                yearGroup.style.display = 'block';\n            }\n        });\n        \n        form.addEventListener('submit', async function(e) {\n            e.preventDefault();\n            \n            const formData = new FormData(form);\n            \n            loading.style.display = 'block';\n            result.style.display = 'none';\n            document.getElementById('generateBtn').disabled = true;\n            \n            try {\n                const response = await fetch(window.location.origin + '/webhook-test/timetable-generate', {\n                    method: 'POST',\n                    body: formData\n                });\n                \n                const data = await response.json();\n                \n                if (data.success) {\n                    displayTimetable(data.timetable, data.title);\n                    document.getElementById('resultTitle').textContent = data.title;\n                    result.style.display = 'block';\n                } else {\n                    alert('❌ Error: ' + (data.message || 'Failed to generate timetable'));\n                }\n            } catch (error) {\n                alert('❌ Error generating timetable: ' + error.message);\n                console.error('Error:', error);\n            } finally {\n                loading.style.display = 'none';\n                document.getElementById('generateBtn').disabled = false;\n            }\n        });\n        \n        function displayTimetable(timetableHTML, title) {\n            const display = document.getElementById('timetableDisplay');\n            display.innerHTML = timetableHTML;\n        }\n    </script>\n</body>\n</html>",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html"
+              }
+            ]
+          }
+        }
+      },
+      "id": "0cdceaa9-539d-4a61-8292-cdb87ea5c539",
+      "name": "Respond With Interface",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        128,
+        128
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook - Web Interface": {
+      "main": [
+        [
+          {
+            "node": "Respond With Interface",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Process Upload": {
+      "main": [
+        [
+          {
+            "node": "Prepare Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Data": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Generate Timetable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Timetable": {
+      "main": [
+        [
+          {
+            "node": "Respond With Timetable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "33d191b4-4568-4505-98ab-72b99308cc1c",
+  "meta": {
+    "instanceId": "9df6bc043c3493d483ec18adda2f4bb70d23ecf60197ee6f159dbe3c424bb447"
+  },
+  "id": "j9yfVUMHKcE64XjBQKrQQ",
+  "tags": []
+}
